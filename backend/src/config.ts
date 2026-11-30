@@ -30,7 +30,7 @@ export const config = {
   enginePath: resolve(process.env.ENGINE_PATH ?? resolve(__dirname, '../../engine/build/solve')),
   engineConcurrency: integer('ENGINE_CONCURRENCY', Math.max(1, availableParallelism() - 1), 1),
   migrationsDir: resolve(process.env.MIGRATIONS_DIR ?? resolve(__dirname, '../migrations')),
-  resultsDir: resolve(process.env.RESULTS_DIR ?? resolve(__dirname, '../../results')),
+  resultsDir: resolve(process.env.RESULTS_DIR ?? resolve(__dirname, '../../results/v2')),
   corsOrigin: process.env.CORS_ORIGIN ?? '*',
   maxUploadBytes: integer('MAX_UPLOAD_BYTES', 200 * 1024 * 1024, 1024),
   maxCustomers: integer('MAX_CUSTOMERS', 1999, 1),

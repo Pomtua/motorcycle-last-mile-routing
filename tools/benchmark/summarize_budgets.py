@@ -6,7 +6,7 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from summarize_full import load_sweep, mean, median
+from summarize_full import load_sweep, mean, median, merged_records
 
 PLAIN_CASES = ("hgs", "hgs_fixed", "ortools_split_hgs_time")
 ZONED_CASES = ("hgs_zoned", "ortools_split_zoned_hgs_time")
@@ -131,7 +131,15 @@ def cell(value, digits=2) -> str:
 def main() -> int:
     args = parse_arguments()
     budgets = parse_budgets(args.budget, args.reference)
-    rows_by_budget = {budget: [row for row in load_sweep(dirs) if row["case"] in CASES] for budget, dirs in budgets.items()}
+    def owned(dirs: list[Path]) -> set[tuple[str, str]]:
+        return {(Path(name).stem.removesuffix("_instance"), case)
+                for name, by_case in merged_records(dirs).items() for case in by_case}
+
+    rows_by_budget = {}
+    for budget, dirs in budgets.items():
+        own = owned(dirs[1:])
+        rows_by_budget[budget] = [row for row in load_sweep(dirs)
+                                  if row["case"] in CASES and (row["instance"], row["case"]) in own]
 
     def covered(rows: list[dict]) -> set[str]:
         return {row["instance"] for row in rows if row["case"] == "hgs" and (row["solved"] or row["skipped"] or row["valid"] or row["runtime_ms"] is not None)}

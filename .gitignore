@@ -39,6 +39,12 @@ results/**
 !results/*/degeneracy.csv
 !results/*/instances.csv
 !results/*/manifest.json
+!results/v2/*/summary.csv
+!results/v2/*/summary.json
+!results/v2/*/pairs.csv
+!results/v2/*/degeneracy.csv
+!results/v2/*/instances.csv
+!results/v2/*/manifest.json
 
 
 # Engine

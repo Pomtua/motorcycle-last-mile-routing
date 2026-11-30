@@ -115,4 +115,4 @@ cd backend && pnpm test
 
 ## Benchmark tooling
 
-The benchmark that the report is based on lives in `tools/benchmark` (`run_full.py`, `summarize_full.py`, `summarize_budgets.py`); summaries are in `results/`.
+The benchmark that the report is based on lives in `tools/benchmark` (`run_full.py`, `summarize_full.py`, `summarize_budgets.py`); summaries are in `results/v2/` (the web Benchmark page reads `results/v2/final` and `results/v2/budgets`).

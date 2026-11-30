@@ -189,7 +189,7 @@ export default function Benchmark({ onError }: { onError: (error: unknown) => vo
   if (!data.final) {
     return (
       <div className="rounded-xl border border-line bg-white px-8 py-16 text-center text-sm text-muted">
-        results/final/summary.json was not found on the server.
+        results/v2/final/summary.json was not found on the server.
       </div>
     );
   }
@@ -374,7 +374,7 @@ export default function Benchmark({ onError }: { onError: (error: unknown) => vo
         </>
       ) : (
         <Panel title="Time budget sweep">
-          <p className="text-sm text-muted">results/budgets/budgets.csv was not found on the server.</p>
+          <p className="text-sm text-muted">results/v2/budgets/budgets.csv was not found on the server.</p>
         </Panel>
       )}
     </div>
