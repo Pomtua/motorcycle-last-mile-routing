@@ -1,3 +1,4 @@
+import argparse
 import psycopg
 import json
 import os
@@ -6,8 +7,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-def extract_master_pool(limit=10000):
-    print(f"--- Starting Extraction of {limit} points ---")
+def extract_master_pool(limit, output_file):
+    print(f"--- Starting Extraction of {limit or 'all'} points ---")
 
     conn_str = f"host=localhost port={os.getenv('POSTGRES_PORT', 5432)} dbname={os.getenv('POSTGRES_DB')} user={os.getenv('POSTGRES_USER')} password={os.getenv('POSTGRES_PASSWORD')}"
     
@@ -23,17 +24,15 @@ def extract_master_pool(limit=10000):
             FROM delivery_pool
             WHERE type = ANY(%s)
             AND location && ST_MakeEnvelope(100.2, 13.4, 100.9, 14.1, 4326)
-            ORDER BY RANDOM()
-            LIMIT %s;
             """
+            query += "ORDER BY osm_id" if limit is None else "ORDER BY RANDOM() LIMIT %s"
 
             types_to_filter = ['house', 'apartments', 'residential', 'school', 'office', 'retail', 'university', 'hospital']
 
-            rows = conn.execute(query, (types_to_filter, limit)).fetchall()
+            rows = conn.execute(query, (types_to_filter,) if limit is None else (types_to_filter, limit)).fetchall()
 
-            os.makedirs('data/master_pool', exist_ok=True)
-            output_file = 'data/master_pool/raw_coordinates.csv'
-            
+            os.makedirs(os.path.dirname(output_file) or '.', exist_ok=True)
+
             with open(output_file, 'w', newline='', encoding='utf-8') as f:
                 writer = csv.writer(f)
                 writer.writerow(['osm_id', 'type', 'lng', 'lat']) 
@@ -46,4 +45,9 @@ def extract_master_pool(limit=10000):
         print(f"Error: {e}")
 
 if __name__ == "__main__":
-    extract_master_pool(10000)
+    parser = argparse.ArgumentParser(description="Extract delivery points around Bangkok from the delivery_pool table.")
+    parser.add_argument("--limit", type=int, default=10000, help="Random sample size (default 10000)")
+    parser.add_argument("--all", action="store_true", help="Extract every matching point instead of a sample")
+    parser.add_argument("--output", default="data/master_pool/raw_coordinates.csv")
+    args = parser.parse_args()
+    extract_master_pool(None if args.all else args.limit, args.output)

@@ -1,7 +1,10 @@
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -74,6 +77,45 @@ namespace
         }
     }
 
+    void testMatrixFile()
+    {
+        const std::filesystem::path dir = std::filesystem::temp_directory_path() / "router_matrix_file_test";
+        std::filesystem::create_directories(dir / "matrices");
+        const std::filesystem::path matrixPath = dir / "matrices" / "m.bin";
+        const std::filesystem::path instancePath = dir / "instance.json";
+
+        nlohmann::json json = instanceJson();
+        json.erase("duration_matrix");
+        json.erase("distance_matrix");
+        json["matrix_file"] = "matrices/m.bin";
+        std::ofstream(instancePath) << json;
+
+        const auto writeMatrices = [&](const std::vector<double> &values)
+        {
+            std::ofstream file(matrixPath, std::ios::binary);
+            file.write(reinterpret_cast<const char *>(values.data()),
+                       static_cast<std::streamsize>(values.size() * sizeof(double)));
+        };
+
+        writeMatrices({0, 50, 60, 51, 0, 40, 61, 41, 0, 0, 500, 600, 501, 0, 400, 601, 401, 0});
+        const router::Instance inst = router::loadInstance(instancePath.string());
+        expect(near(inst.durationMatrix[0][2], 60.0) && near(inst.durationMatrix[2][0], 61.0),
+               "loadInstance reads durations from the matrix file");
+        expect(near(inst.distanceMatrix[1][2], 400.0) && near(inst.distanceMatrix[2][1], 401.0),
+               "loadInstance reads distances from the matrix file");
+
+        writeMatrices({0, 50, 60});
+        try
+        {
+            router::loadInstance(instancePath.string());
+            expect(false, "loadInstance rejects a matrix file of the wrong size");
+        }
+        catch (const std::runtime_error &)
+        {
+        }
+        std::filesystem::remove_all(dir);
+    }
+
     void testScheduleWaitsAndReturns()
     {
         const router::Instance inst = router::instanceFromJson(instanceJson());
@@ -111,6 +153,7 @@ namespace
 int main()
 {
     testInstanceFromJson();
+    testMatrixFile();
     testScheduleWaitsAndReturns();
     testScheduleHorizon();
     if (failures > 0)

@@ -1,3 +1,4 @@
+import argparse
 import csv
 import os
 import math
@@ -5,15 +6,18 @@ import numpy as np
 import rasterio
 
 RASTER_PATH = 'data/raw/tha_pd_2020_1km.tif'
-CSV_PATH = 'data/master_pool/refined_coordinates.csv'
+DEFAULT_CSV_PATH = 'data/master_pool/refined_coordinates.csv'
 
 def main():
+    parser = argparse.ArgumentParser(description="Add the WorldPop density of every point to a master pool CSV.")
+    parser.add_argument("--csv", default=DEFAULT_CSV_PATH)
+    csv_path = parser.parse_args().csv
     if not os.path.exists(RASTER_PATH):
         raise FileNotFoundError(f"Raster file not found at {RASTER_PATH}")
-    if not os.path.exists(CSV_PATH):
-        raise FileNotFoundError(f"Master pool CSV not found at {CSV_PATH}")
+    if not os.path.exists(csv_path):
+        raise FileNotFoundError(f"Master pool CSV not found at {csv_path}")
 
-    with open(CSV_PATH, mode='r', encoding='utf-8') as f:
+    with open(csv_path, mode='r', encoding='utf-8') as f:
         reader = csv.DictReader(f, skipinitialspace=True)
         raw_rows = list(reader)
         fieldnames = [k.strip() for k in reader.fieldnames]
@@ -45,7 +49,7 @@ def main():
             sampled_values.append(val)
             rows[i]['worldpop'] = f"{val:.4f}"
 
-    with open(CSV_PATH, mode='w', encoding='utf-8', newline='') as f:
+    with open(csv_path, mode='w', encoding='utf-8', newline='') as f:
         writer = csv.DictWriter(f, fieldnames=fieldnames)
         writer.writeheader()
         writer.writerows(rows)

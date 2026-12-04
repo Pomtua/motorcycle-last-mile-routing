@@ -1,16 +1,34 @@
+import argparse
+import concurrent.futures
 import csv
 import json
 import math
 import os
+import sys
 import requests
 import numpy as np
 import hashlib
 from tqdm import tqdm
 
+STANDARD_POOL_PATH = 'data/master_pool/refined_coordinates.csv'
+LARGE_POOL_PATH = 'data/master_pool/refined_coordinates-large.csv'
+MAX_INLINE_MATRIX_N = 1000
+MATRIX_BLOCK_SIZE = 500
+
+SIZES = [20, 50, 100, 200, 500, 1000]
+SPATIAL_CLASSES = ['R', 'C', 'RC']
+DEMAND_CLASSES = ['D1', 'D2', 'D3', 'D4']
+TIME_WINDOWS = {
+    'tight': (1800.0, 3600.0),
+    'loose': (5400.0, 14400.0)
+}
+
+
 class InstanceGenerator:
-    def __init__(self, seed, master_pool_path):
+    def __init__(self, seed, master_pool_path, depot_pool_path=None):
         self.rng = np.random.default_rng(seed)
         self.master_pool_path = master_pool_path
+        self.depot_pool_path = depot_pool_path or master_pool_path
         self.pool = []
         self.pool_by_id = {}
         self.http_session = requests.Session()
@@ -30,15 +48,24 @@ class InstanceGenerator:
             "hospital": 300
         }
 
-    def load_coordinates(self):
-        with open(self.master_pool_path, mode='r', encoding='utf-8') as f:
+    @staticmethod
+    def read_pool(path):
+        with open(path, mode='r', encoding='utf-8') as f:
             reader = csv.DictReader(f, skipinitialspace=True)
-            self.pool = [{k.strip(): v.strip() for k, v in r.items() if k is not None} for r in reader]
-        for r in self.pool:
+            pool = [{k.strip(): v.strip() for k, v in r.items() if k is not None} for r in reader]
+        for r in pool:
             r['lng'] = float(r['snapped_lng'])
             r['lat'] = float(r['snapped_lat'])
             r['worldpop'] = float(r.get('worldpop', 0.0))
-            self.pool_by_id[r['osm_id']] = r
+        return pool
+
+    def load_coordinates(self):
+        self.pool = self.read_pool(self.master_pool_path)
+        self.depot_pool = (
+            self.pool if self.depot_pool_path == self.master_pool_path
+            else self.read_pool(self.depot_pool_path)
+        )
+        self.pool_by_id = {r['osm_id']: r for r in self.pool}
 
         pop_values = np.array([r['worldpop'] for r in self.pool], dtype=np.float64)
         non_zero = pop_values[pop_values > 0]
@@ -63,11 +90,11 @@ class InstanceGenerator:
         return [candidates[i] for i in indices]
 
     def select_depot(self):
-        candidates = [r for r in self.pool if r['type'] in ('office', 'retail')]
+        candidates = [r for r in self.depot_pool if r['type'] in ('office', 'retail')]
         if not candidates:
-            candidates = self.pool
-        lats = [r['lat'] for r in self.pool]
-        lngs = [r['lng'] for r in self.pool]
+            candidates = self.depot_pool
+        lats = [r['lat'] for r in self.depot_pool]
+        lngs = [r['lng'] for r in self.depot_pool]
         c_lat = sum(lats) / len(lats)
         c_lng = sum(lngs) / len(lngs)
         return min(
@@ -241,6 +268,81 @@ class InstanceGenerator:
                 json.dump(data, f, allow_nan=False)
         return data['durations'], data['distances']
 
+    def fetch_table_block(self, all_locations, rows, columns):
+        same = rows == columns
+        sources = all_locations[rows]
+        destinations = all_locations[columns]
+        locations = sources if same else sources + destinations
+        coords_str = ";".join([f"{loc['lng']},{loc['lat']}" for loc in locations])
+        params = {'annotations': 'duration,distance'}
+        if not same:
+            params['sources'] = ";".join(str(i) for i in range(len(sources)))
+            params['destinations'] = ";".join(str(i) for i in range(len(sources), len(locations)))
+        response = self.http_session.get(
+            f"{self.osrm_base_url}/table/v1/motorcycle/{coords_str}?"
+            + "&".join(f"{key}={value}" for key, value in params.items()),
+            timeout=600
+        )
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict) or data.get('code') != 'Ok':
+            raise ValueError("OSRM table response must contain code=Ok")
+        blocks = []
+        for label in ('durations', 'distances'):
+            block = np.array(data.get(label), dtype=np.float64)
+            if block.shape != (len(sources), len(destinations)):
+                raise ValueError(f"{label} block must be {len(sources)}x{len(destinations)}; got {block.shape}")
+            if not np.isfinite(block).all() or (block < 0.0).any():
+                raise ValueError(f"{label} block must be finite and >= 0")
+            if same and np.diagonal(block).any():
+                raise ValueError(f"{label} diagonal must be zero")
+            blocks.append(block)
+        return blocks
+
+    def matrix_file(self, locations, matrix_dir):
+        if not self.osrm_dataset_id:
+            raise ValueError("OSRM_DATASET_ID must identify the graph and OSRM build")
+        size = len(locations)
+        key = hashlib.sha256(json.dumps({
+            'base_url': self.osrm_base_url,
+            'profile': 'motorcycle',
+            'dataset_id': self.osrm_dataset_id,
+            'coordinates': [[loc['lng'], loc['lat']] for loc in locations]
+        }, sort_keys=True, separators=(',', ':')).encode('utf-8')).hexdigest()[:16]
+        path = os.path.join(matrix_dir, f"n{size - 1}-{key}.bin")
+        if os.path.exists(path):
+            return path
+
+        os.makedirs(matrix_dir, exist_ok=True)
+        partial = f"{path}.{os.getpid()}.partial"
+        try:
+            matrices = np.memmap(partial, dtype='<f8', mode='w+', shape=(2, size, size))
+            bounds = np.linspace(0, size, math.ceil(size / MATRIX_BLOCK_SIZE) + 1).astype(int).tolist()
+            ranges = [slice(start, end) for start, end in zip(bounds, bounds[1:])]
+            pairs = [(rows, columns) for rows in ranges for columns in ranges]
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as executor:
+                blocks = executor.map(lambda pair: self.fetch_table_block(locations, *pair), pairs)
+                progress = tqdm(zip(pairs, blocks), total=len(pairs), desc=f"OSRM n={size - 1}", leave=False)
+                for (rows, columns), (durations, distances) in progress:
+                    matrices[0, rows, columns] = durations
+                    matrices[1, rows, columns] = distances
+            matrices.flush()
+            del matrices
+            os.replace(partial, path)
+        finally:
+            if os.path.exists(partial):
+                os.remove(partial)
+        return path
+
+    def travel_matrices(self, locations, matrix_dir):
+        if len(locations) - 1 <= MAX_INLINE_MATRIX_N:
+            durations, distances = self.call_osrm_table(locations)
+            return durations, distances, None
+        path = self.matrix_file(locations, matrix_dir)
+        size = len(locations)
+        matrices = np.memmap(path, dtype='<f8', mode='r', shape=(2, size, size))
+        return matrices[0], matrices[1], path
+
     def split_value(self, total_val, m, precision):
         scale = 10**precision
         total_val_scaled = int(round(total_val * scale))
@@ -271,9 +373,7 @@ class InstanceGenerator:
         v_chunks = [c * volume_per_unit for c in w_chunks] if m > 1 else [v]
         return m, [c / 100.0 for c in w_chunks], v_chunks
     
-    def generate_reference_routes(self, depot, customers, demands, w_max, v_max, alpha):
-        locations = [depot] + customers
-        durations, distances = self.call_osrm_table(locations)
+    def generate_reference_routes(self, customers, demands, distances, w_max, v_max, alpha):
         visits = []
         for d in demands:
             w = d['weight']
@@ -293,40 +393,33 @@ class InstanceGenerator:
         for v in visits:
             v['cust_index'] = cust_id_to_idx[v['osm_id']]
 
+        weights = np.array([v['weight'] for v in visits], dtype=np.float64)
+        volumes = np.array([v['volume'] for v in visits], dtype=np.float64)
+        location_of = np.array([v['cust_index'] + 1 for v in visits], dtype=np.int64)
+        unvisited = np.ones(len(visits), dtype=bool)
+
         routes = []
-        unvisited = list(visits)
-        while unvisited:
+        while unvisited.any():
             current_route = []
             curr_w = 0.0
             curr_v = 0.0
             curr_loc_idx = 0
-            while True:
-                best_visit = None
-                best_dist = float('inf')
-                for visit in unvisited:
-                    if curr_loc_idx != 0:
-                        if curr_w + visit['weight'] > alpha * w_max or curr_v + visit['volume'] > alpha * v_max:
-                            continue
-                        if any(v['osm_id'] == visit['osm_id'] for v in current_route):
-                            continue
-                    loc_idx = visit['cust_index'] + 1
-                    dist = distances[curr_loc_idx][loc_idx]
-                    if dist < best_dist:
-                        best_dist = dist
-                        best_visit = visit
-                if best_visit is not None:
-                    current_route.append(best_visit)
-                    curr_w += best_visit['weight']
-                    curr_v += best_visit['volume']
-                    curr_loc_idx = best_visit['cust_index'] + 1
-                    unvisited.remove(best_visit)
-                else:
-                    break
-            if current_route:
-                routes.append(current_route)
-            else:
-                break
-        return routes, durations, distances
+            candidates = np.flatnonzero(unvisited)
+            while candidates.size > 0:
+                row = np.asarray(distances[curr_loc_idx])
+                best = int(candidates[np.argmin(row[location_of[candidates]])])
+                current_route.append(visits[best])
+                unvisited[best] = False
+                curr_w += visits[best]['weight']
+                curr_v += visits[best]['volume']
+                curr_loc_idx = int(location_of[best])
+                candidates = candidates[
+                    (location_of[candidates] != curr_loc_idx)
+                    & (curr_w + weights[candidates] <= alpha * w_max)
+                    & (curr_v + volumes[candidates] <= alpha * v_max)
+                ]
+            routes.append(current_route)
+        return routes
 
     def simulate_and_refine_routes(self, routes, durations, horizon):
         refined_routes = []
@@ -477,8 +570,12 @@ v_max):
         depot = self.select_depot()
         customers = self.sample_customers(config['n'], config['spatial_class'], depot)
         demands = self.generate_demands(customers, config['demand_class'], config['w_max'], config['v_max'])
-        routes, durations, distances = self.generate_reference_routes(
-            depot, customers, demands, config['w_max'], config['v_max'], config['alpha']
+        output_dir = os.path.dirname(output_path)
+        durations, distances, matrix_path = self.travel_matrices(
+            [depot] + customers, os.path.join(output_dir, 'matrices')
+        )
+        routes = self.generate_reference_routes(
+            customers, demands, distances, config['w_max'], config['v_max'], config['alpha']
         )
         refined_routes = self.simulate_and_refine_routes(routes, durations, config['horizon'])
         time_windows = self.generate_time_windows(
@@ -505,8 +602,9 @@ v_max):
             'tw_end': int(config['horizon']),
             'service_time': 0
         })
+        demand_of = {d['osm_id']: d for d in demands}
         for c in customers:
-            d = next(x for x in demands if x['osm_id'] == c['osm_id'])
+            d = demand_of[c['osm_id']]
             tw = time_windows[c['osm_id']]
             st = self.service_times.get(c['type'], 180)
             nodes.append({
@@ -536,13 +634,14 @@ v_max):
                 'weight_capacity': config['w_max'],
                 'volume_capacity': config['v_max']
             },
-            'nodes': nodes,
-            'duration_matrix': durations,
-            'distance_matrix': distances
+            'nodes': nodes
         }
-        os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        with open(output_path, 'w', encoding='utf-8') as f:
-            json.dump(instance_data, f, indent=2)
+        if matrix_path is None:
+            instance_data['duration_matrix'] = durations
+            instance_data['distance_matrix'] = distances
+        else:
+            instance_data['matrix_file'] = os.path.relpath(matrix_path, output_dir)
+        os.makedirs(output_dir, exist_ok=True)
         solution_data = {
             'routes': [
                 [{'osm_id': visit['osm_id'], 'chunk_idx': visit['chunk_idx'], 'weight': visit['weight']} for visit, _ in r]
@@ -552,123 +651,119 @@ v_max):
         solution_path = output_path.replace('_instance.json', '_solution.json')
         with open(solution_path, 'w', encoding='utf-8') as f:
             json.dump(solution_data, f, indent=2)
+        partial_path = output_path + '.partial'
+        with open(partial_path, 'w', encoding='utf-8') as f:
+            json.dump(instance_data, f, indent=2)
+        os.replace(partial_path, output_path)
 
 
-def run_task(task_args):
-    config, filepath, master_pool_path = task_args
-    generator = InstanceGenerator(seed=config['seed'], master_pool_path=master_pool_path)
+def pool_path_for(n):
+    return STANDARD_POOL_PATH if n <= MAX_INLINE_MATRIX_N else LARGE_POOL_PATH
+
+
+def make_generator(config):
+    return InstanceGenerator(
+        seed=config['seed'],
+        master_pool_path=pool_path_for(config['n']),
+        depot_pool_path=STANDARD_POOL_PATH
+    )
+
+
+def run_task(task):
+    config, filepath = task
     try:
-        generator.run(config, filepath)
-        return True, filepath, None
+        make_generator(config).run(config, filepath)
+        return None
     except Exception as e:
-        return False, filepath, str(e)
+        return str(e) or type(e).__name__
+
+
+def build_tasks(args):
+    tasks = []
+    for n in args.sizes:
+        for sp in SPATIAL_CLASSES:
+            for dm in DEMAND_CLASSES:
+                for tw_name, (d_min, d_max) in TIME_WINDOWS.items():
+                    if args.configs and f"{sp}_{dm}_{tw_name}" not in args.configs:
+                        continue
+                    for seed in args.seeds:
+                        config = {
+                            'seed': seed,
+                            'n': n,
+                            'spatial_class': sp,
+                            'demand_class': dm,
+                            'w_max': 50.0,
+                            'v_max': 0.125,
+                            'horizon': 28800.0,
+                            'alpha': 0.85,
+                            'beta': 1.1,
+                            'delta_min': d_min,
+                            'delta_max': d_max
+                        }
+                        filename = f"{sp}_{dm}_n{n}_{tw_name}_s{seed}_instance.json"
+                        tasks.append((config, os.path.join(args.output_dir, filename)))
+    return tasks
+
+
+def fetch_matrices(tasks):
+    unique_sets = {}
+    for config, filepath in tasks:
+        unique_sets.setdefault((config['n'], config['spatial_class'], config['seed']), (config, filepath))
+
+    generators = {}
+    for config, filepath in tqdm(unique_sets.values(), desc="Fetching OSRM matrices"):
+        pool_path = pool_path_for(config['n'])
+        if pool_path not in generators:
+            generators[pool_path] = make_generator(config)
+            generators[pool_path].load_coordinates()
+        generator = generators[pool_path]
+        generator.rng = np.random.default_rng(config['seed'])
+        depot = generator.select_depot()
+        customers = generator.sample_customers(config['n'], config['spatial_class'], depot)
+        generator.travel_matrices([depot] + customers, os.path.join(os.path.dirname(filepath), 'matrices'))
+
+
+def parse_arguments():
+    all_configs = [f"{sp}_{dm}_{tw}" for sp in SPATIAL_CLASSES for dm in DEMAND_CLASSES for tw in TIME_WINDOWS]
+    parser = argparse.ArgumentParser(description="Generate benchmark instances from the master pool and OSRM.")
+    parser.add_argument('--sizes', type=int, nargs='+', default=SIZES, help="Customer counts")
+    parser.add_argument('--seeds', type=int, nargs='+', default=[42, 43, 44], help="Instance seeds")
+    parser.add_argument('--configs', nargs='+', choices=all_configs, metavar='CONFIG',
+                        help="Only these configurations, e.g. RC_D1_loose (default all 24)")
+    parser.add_argument('--output-dir', default='data/instances')
+    parser.add_argument('--jobs', type=int, default=os.cpu_count(), help="Instances to generate at the same time")
+    parser.add_argument('--overwrite', action='store_true', help="Regenerate instances that already exist")
+    return parser.parse_args()
+
+
+def main():
+    args = parse_arguments()
+    selected = build_tasks(args)
+    tasks = [task for task in selected if args.overwrite or not os.path.exists(task[1])]
+    print(f"{len(selected)} instances selected, {len(selected) - len(tasks)} already exist")
+    if not tasks:
+        return 0
+
+    for path in {STANDARD_POOL_PATH} | {pool_path_for(config['n']) for config, _ in tasks}:
+        if not os.path.exists(path):
+            print(f"ERROR: master pool not found: {path}", file=sys.stderr)
+            return 2
+
+    fetch_matrices(tasks)
+
+    failed = {}
+    with concurrent.futures.ProcessPoolExecutor(max_workers=max(1, args.jobs)) as executor:
+        futures = {executor.submit(run_task, task): task[1] for task in tasks}
+        for future in tqdm(concurrent.futures.as_completed(futures), total=len(futures), desc="Generating instances"):
+            error = future.result()
+            if error is not None:
+                failed[os.path.basename(futures[future])] = error
+
+    print(f"Generated {len(tasks) - len(failed)} of {len(tasks)} instances in {args.output_dir}")
+    for filename, error in sorted(failed.items()):
+        print(f"  FAILED {filename}: {error}", file=sys.stderr)
+    return 1 if failed else 0
+
 
 if __name__ == '__main__':
-    import argparse
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--batch', action='store_true')
-    args = parser.parse_args()
-    master_pool_path = 'data/master_pool/refined_coordinates.csv'
-    if args.batch:
-        sizes = [20, 50, 100, 200, 500, 1000]
-        spatials = ['R', 'C', 'RC']
-        demands = ['D1', 'D2', 'D3', 'D4']
-        tw_types = [
-            ('tight', 1800.0, 3600.0),
-            ('loose', 5400.0, 14400.0)
-        ]
-        seeds = [42, 43, 44]        
-        tasks = []
-        for n in sizes:
-            for sp in spatials:
-                for dm in demands:
-                    for tw_name, d_min, d_max in tw_types:
-                        for seed in seeds:
-                            config = {
-                                'seed': seed,
-                                'n': n,
-                                'spatial_class': sp,
-                                'demand_class': dm,
-                                'w_max': 50.0,
-                                'v_max': 0.125,
-                                'horizon': 28800.0,
-                                'alpha': 0.85,
-                                'beta': 1.1,
-                                'delta_min': d_min,
-                                'delta_max': d_max
-                            }
-                            filename = f"{sp}_{dm}_n{n}_{tw_name}_s{seed}_instance.json"
-                            filepath = os.path.join('data/instances', filename)
-                            tasks.append((config, filepath, master_pool_path))
-
-
-        print("Pre-fetching OSRM tables for unique customer sets...")
-        unique_sets = {}
-        for task in tasks:
-            config = task[0]
-            key = (config['n'], config['spatial_class'], config['seed'])
-            if key not in unique_sets:
-                unique_sets[key] = config
-
-        generator = InstanceGenerator(seed=42, master_pool_path=master_pool_path)
-        generator.load_coordinates()
-        for key, config in tqdm(unique_sets.items(), desc="Pre-fetching OSRM"):
-            generator.rng = np.random.default_rng(config['seed'])
-            depot = generator.select_depot()
-            customers = generator.sample_customers(config['n'], config['spatial_class'], depot)
-            generator.call_osrm_table([depot] + customers)
-
-        import concurrent.futures
-        max_workers = max(1, os.cpu_count())
-        print(f"Starting parallel generation with {max_workers} workers (total threads: {os.cpu_count()})")
-
-        total_instances = len(tasks)
-        failed_instances = {}
-        with concurrent.futures.ProcessPoolExecutor(max_workers=max_workers) as executor:
-            futures = {executor.submit(run_task, task): task for task in tasks}
-            pbar = tqdm(concurrent.futures.as_completed(futures), total=total_instances, desc="Generating instances")
-            for future in pbar:
-                success, filepath, err = future.result()
-                if not success:
-                    filename = os.path.basename(filepath)
-                    failed_instances[filename] = err
-                    pbar.write(f"Error {filename}: {err}")
-
-        successful_count = total_instances - len(failed_instances)
-        print("\n" + "="*50)
-        print("GENERATION SUMMARY")
-        print("="*50)
-        print("Configurations Structure:")
-        print(f"  - Customer Sizes  : {len(sizes)} types {sizes}")
-        print(f"  - Spatial Layouts : {len(spatials)} types {spatials}")
-        print(f"  - Demand Profiles : {len(demands)} types {demands}")
-        print(f"  - Time Windows    : {len(tw_types)} types {[t[0] for t in tw_types]}")
-        print(f"  - Seeds per Config: {len(seeds)} (representing {len(seeds)} problem(s) each)")
-        print(f"Total Configurations  : {len(sizes) * len(spatials) * len(demands) * len(tw_types)}")
-        print(f"Expected Instances    : {total_instances}")
-        print(f"Successfully Generated: {successful_count} / {total_instances}")
-
-        if failed_instances:
-            print("\nFailed Instances Details:")
-            for filename, err in failed_instances.items():
-                print(f"  - {filename}: {err}")
-        else:
-            print("\nStatus: All instances generated successfully! (100% complete)")
-        print("="*50)
-    else:
-        generator = InstanceGenerator(seed=42, master_pool_path=master_pool_path)
-        test_config = {
-            'seed': 42,
-            'n': 50,
-            'spatial_class': 'RC',
-            'demand_class': 'D3',
-            'w_max': 50.0,
-            'v_max': 0.125,
-            'horizon': 28800.0,
-            'alpha': 0.85,
-            'beta': 1.1,
-            'delta_min': 1800.0,
-            'delta_max': 7200.0
-        }
-        generator.run(test_config, 'data/instances/test_instance.json')
-        print("Generated 1/1 instance: test_instance.json")
+    sys.exit(main())

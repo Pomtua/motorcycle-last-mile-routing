@@ -3,17 +3,14 @@
 import argparse
 import json
 import math
-import re
 import subprocess
 import sys
-import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from compare_one import result_distance_scale, result_runtime_ms, run_case
+from compare_one import positive_int, result_distance_scale, result_runtime_ms, run_case
+from sweep import config_name, instance_key, run_all
 
-
-INSTANCE_PATTERN = re.compile(r"^(?P<spatial>RC|R|C)_(?P<demand>D\d)_n(?P<size>\d+)_(?P<window>[a-z]+)_s(?P<seed>\d+)_instance\.json$")
 
 CASES = (
     "nn",
@@ -68,6 +65,10 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--sizes", type=int, nargs="+", help="Only run these customer counts")
     parser.add_argument("--demand-classes", nargs="+", help="Only run these demand classes, e.g. D3 D4")
     parser.add_argument("--seeds", type=int, nargs="+", help="Only run instances generated with these seeds, e.g. 42")
+    parser.add_argument("--configs", nargs="+", help="Only run these configurations, e.g. RC_D1_loose")
+    parser.add_argument("--jobs", type=positive_int, default=1, help="Instances to run at the same time (default 1)")
+    parser.add_argument("--max-memory-gb", type=positive_float, default=9.0,
+                        help="Start another instance only while the estimated memory stays below this (default 9)")
     parser.add_argument("--limit", type=int, help="Stop after this many instances in this invocation")
     parser.add_argument("--cases", nargs="+", choices=CASES,
                         help="Only run these cases; cases that set another case's budget or zone penalty must be included")
@@ -81,19 +82,6 @@ def parse_arguments() -> argparse.Namespace:
             dependency = CASE_DEPENDENCIES.get(dependency)
     args.cases = [case for case in CASES if case in selected]
     return args
-
-
-def instance_key(path: Path) -> tuple:
-    match = INSTANCE_PATTERN.match(path.name)
-    if match is None:
-        raise ValueError(f"unexpected instance file name: {path.name}")
-    return (
-        int(match["size"]),
-        match["demand"],
-        match["spatial"],
-        match["window"],
-        int(match["seed"]),
-    )
 
 
 def git_commit(project_root: Path) -> str | None:
@@ -237,6 +225,8 @@ def main() -> int:
         instances = [path for path in instances if instance_key(path)[0] in set(args.sizes)]
     if args.demand_classes:
         instances = [path for path in instances if instance_key(path)[1] in set(args.demand_classes)]
+    if args.configs:
+        instances = [path for path in instances if config_name(path) in set(args.configs)]
     if args.seeds:
         instances = [path for path in instances if instance_key(path)[4] in set(args.seeds)]
     if not instances:
@@ -251,6 +241,8 @@ def main() -> int:
         "instances_dir": str(instances_dir),
         "cases": args.cases,
     }
+    if args.jobs > 1:
+        settings["jobs"] = args.jobs
     if manifest_path.exists():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         if manifest.get("settings") != settings:
@@ -273,14 +265,9 @@ def main() -> int:
     done = len(instances) - len([path for path in instances if not (runs_dir / f"{path.stem}.jsonl").exists()])
     print(f"{len(instances)} instances selected, {done} already done, running {len(pending)}", file=sys.stderr)
 
-    sweep_start = time.monotonic()
-    for index, instance in enumerate(pending, start=1):
-        instance_start = time.monotonic()
-
+    def run(instance: Path) -> str | None:
         def log(case: str) -> None:
-            elapsed = time.monotonic() - sweep_start
-            print(f"[{index}/{len(pending)}] {instance.stem} :: {case}  (sweep {elapsed / 60:.1f} min)",
-                  file=sys.stderr, flush=True)
+            print(f"{instance.stem} :: {case}", file=sys.stderr, flush=True)
 
         records = run_instance(instance, executables, args, log)
         partial = runs_dir / f"{instance.stem}.partial"
@@ -289,8 +276,9 @@ def main() -> int:
                 record["instance"] = str(instance)
                 output.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
         partial.rename(runs_dir / f"{instance.stem}.jsonl")
-        print(f"  done in {time.monotonic() - instance_start:.1f} s", file=sys.stderr, flush=True)
+        return None
 
+    run_all(pending, run, args.jobs, args.max_memory_gb)
     print(f"Finished {len(pending)} instances into {runs_dir}", file=sys.stderr)
     return 0
 

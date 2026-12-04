@@ -9,7 +9,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
-from run_full import CASES, instance_key
+from run_full import CASES
+from sweep import instance_key
 
 
 GROUPINGS = ("overall", "demand_class", "size", "spatial_class", "time_window")

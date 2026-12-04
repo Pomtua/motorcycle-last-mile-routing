@@ -26,6 +26,7 @@ infra/osrm/cache/*.json
 # Generated datasets
 data/master_pool/*.csv
 data/instances/*.json
+data/instances/matrices/
 data/instances-v1/
 data/instances_csv/*.csv
 

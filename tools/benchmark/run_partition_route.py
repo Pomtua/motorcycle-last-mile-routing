@@ -4,15 +4,12 @@ import argparse
 import json
 import subprocess
 import sys
-import time
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from datetime import datetime, timezone
 from pathlib import Path
 
 from compare_one import parse_result, positive_int
-from run_full import git_commit, instance_key, positive_float
-
-PEAK_BYTES_PER_MATRIX_CELL = 50
+from run_full import git_commit, positive_float
+from sweep import config_name, instance_key, run_all
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -35,15 +32,6 @@ def parse_arguments() -> argparse.Namespace:
     parser.add_argument("--max-memory-gb", type=positive_float, default=9.0,
                         help="Start another instance only while the estimated memory stays below this (default 9)")
     return parser.parse_args()
-
-
-def config_name(path: Path) -> str:
-    _, demand, spatial, window, _ = instance_key(path)
-    return f"{spatial}_{demand}_{window}"
-
-
-def memory_gb(path: Path) -> float:
-    return PEAK_BYTES_PER_MATRIX_CELL * instance_key(path)[0] ** 2 / 1e9
 
 
 def select_instances(args: argparse.Namespace, instances_dir: Path) -> list[Path]:
@@ -87,33 +75,6 @@ def run_instance(executable: Path, instance: Path, output: Path, args: argparse.
     partial.write_text(json.dumps(result, ensure_ascii=False) + "\n", encoding="utf-8")
     partial.rename(output)
     return None
-
-
-def run_all(pending: list[Path], run, jobs: int, max_memory_gb: float) -> int:
-    queue = sorted(pending, key=instance_key, reverse=True)
-    running = {}
-    finished = failures = 0
-    start = time.monotonic()
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        while queue or running:
-            for path in list(queue):
-                if len(running) >= jobs:
-                    break
-                used = sum(memory_gb(other) for other in running.values())
-                if running and used + memory_gb(path) > max_memory_gb:
-                    continue
-                queue.remove(path)
-                running[pool.submit(run, path)] = path
-            done, _ = wait(running, return_when=FIRST_COMPLETED)
-            for future in done:
-                path = running.pop(future)
-                error = future.result()
-                finished += 1
-                failures += error is not None
-                status = "done" if error is None else f"FAILED: {error}"
-                print(f"[{finished}/{len(pending)}] {path.stem} {status}  ({(time.monotonic() - start) / 60:.1f} min)",
-                      file=sys.stderr, flush=True)
-    return failures
 
 
 def main() -> int:
