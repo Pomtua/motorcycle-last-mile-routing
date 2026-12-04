@@ -15,9 +15,8 @@
 
 #include "router/cost.hpp"
 #include "router/hgs/genetic.hpp"
-#include "router/hgs/individual.hpp"
 #include "router/hgs/problem_data.hpp"
-#include "router/hgs/search_context.hpp"
+#include "router/hgs/solver.hpp"
 #include "router/instance_io.hpp"
 #include "router/local_search.hpp"
 #include "router/nearest_neighbour.hpp"
@@ -35,9 +34,6 @@ namespace
 {
     using Clock = std::chrono::steady_clock;
 
-    constexpr std::size_t kGranularity = 20;
-    constexpr double kReserveShare = 0.01;
-    constexpr double kMaxReserveMs = 100.0;
     constexpr double kCapacityTolerance = 1e-6;
     constexpr double kDefaultPenaltyAlpha = 0.25;
 
@@ -189,61 +185,34 @@ namespace
 
     Outcome runHgs(const router::Instance &inst, const nlohmann::json &request, const Zoning &zoning)
     {
-        const double timeLimitSeconds = timeLimitFrom(request);
-        router::hgs::GeneticConfig config;
-        config.maxIterations = std::numeric_limits<std::size_t>::max();
-        config.splitMode = router::hgs::parseSplitMode(request.value("split_mode", std::string("dynamic")));
+        router::hgs::SolveOptions options;
+        options.timeLimitSeconds = timeLimitFrom(request);
+        options.splitMode = router::hgs::parseSplitMode(request.value("split_mode", std::string("dynamic")));
+        options.zoneOf = zoning.zoneOf;
+        options.zonePenalty = static_cast<double>(zoning.penalty);
         const std::int64_t seed = request.value("seed", std::int64_t{42});
         if (seed < 0 || seed > std::numeric_limits<std::uint32_t>::max())
         {
             throw std::invalid_argument("seed must be an unsigned 32-bit integer");
         }
-        config.seed = static_cast<std::uint32_t>(seed);
-
-        const std::int64_t timeLimitNs = std::llround(timeLimitSeconds * 1e9);
-        const double timeLimitMs = static_cast<double>(timeLimitNs) / 1e6;
-        const double reserveMs = std::min(kMaxReserveMs, timeLimitMs * kReserveShare);
+        options.seed = static_cast<std::uint32_t>(seed);
 
         Outcome outcome;
         const auto start = Clock::now();
-        const Clock::time_point budgetEnd =
-            start + std::chrono::duration_cast<Clock::duration>(std::chrono::nanoseconds(timeLimitNs));
-        const Clock::time_point searchEnd =
-            budgetEnd - std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(reserveMs));
-
-        const auto visitCatalog = router::splitCustomers(inst);
-        const router::hgs::ProblemData data(
-            inst, visitCatalog, {zoning.zoneOf, static_cast<double>(zoning.penalty), kGranularity, 0.0});
-
-        router::Solution seedSolution = router::solomonI1(inst, false);
-        if (seedSolution.routes.size() > static_cast<std::size_t>(inst.fleet.size) && Clock::now() < searchEnd)
-        {
-            seedSolution = router::localSearch(inst, std::move(seedSolution));
-        }
-        const router::ValidationReport seedReport = router::validate(inst, seedSolution);
-        if (!seedReport.feasible)
-        {
-            throw std::runtime_error(
-                "no feasible starting solution fits the available riders: add riders, raise capacity "
-                "or widen the shift");
-        }
-
-        const router::hgs::Individual seedIndividual = router::hgs::individualFromSolution(data, seedSolution);
-        const router::hgs::GeneticResult result =
-            router::hgs::runGenetic(data, seedIndividual, config, router::hgs::Deadline(searchEnd));
-        outcome.solution = router::hgs::toSolution(data, result.best);
+        router::hgs::SolveResult result = router::hgs::solve(inst, options);
         outcome.runtimeMs = elapsedMs(start, Clock::now());
+        outcome.solution = std::move(result.solution);
         outcome.details = {
             {"runtime_scope", "hgs_setup_plus_construction_plus_search"},
-            {"time_budget_ms", timeLimitMs},
-            {"split_mode", router::hgs::splitModeName(config.splitMode)},
-            {"seed", config.seed},
-            {"iterations", result.stats.iterations},
-            {"iteration_of_best", result.stats.iterationOfBest},
-            {"ms_to_best", result.stats.msToBest},
-            {"stop_reason", router::hgs::stopReasonName(result.stopReason)},
-            {"split_customers", result.splits.splitCustomers},
-            {"deliveries", result.splits.deliveries}};
+            {"time_budget_ms", options.timeLimitSeconds * 1000.0},
+            {"split_mode", router::hgs::splitModeName(options.splitMode)},
+            {"seed", options.seed},
+            {"iterations", result.search.stats.iterations},
+            {"iteration_of_best", result.search.stats.iterationOfBest},
+            {"ms_to_best", result.search.stats.msToBest},
+            {"stop_reason", router::hgs::stopReasonName(result.search.stopReason)},
+            {"split_customers", result.search.splits.splitCustomers},
+            {"deliveries", result.search.splits.deliveries}};
         return outcome;
     }
 

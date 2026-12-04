@@ -38,6 +38,7 @@ add_library(router_core
     src/solomon_i1.cpp
     src/local_search.cpp
     src/schedule.cpp
+    src/partition_route.cpp
     src/hgs/problem_data.cpp
     src/hgs/cost_model.cpp
     src/hgs/search_context.cpp
@@ -51,6 +52,7 @@ add_library(router_core
     src/hgs/population.cpp
     src/hgs/initial_population.cpp
     src/hgs/genetic.cpp
+    src/hgs/solver.cpp
 )
 target_include_directories(router_core PUBLIC include)
 target_link_libraries(router_core PUBLIC nlohmann_json::nlohmann_json)
@@ -80,6 +82,9 @@ target_link_libraries(run_ls PRIVATE router_core nlohmann_json::nlohmann_json)
 
 add_executable(run_hgs apps/run_hgs.cpp)
 target_link_libraries(run_hgs PRIVATE router_core nlohmann_json::nlohmann_json)
+
+add_executable(run_partition_route apps/run_partition_route.cpp)
+target_link_libraries(run_partition_route PRIVATE router_core nlohmann_json::nlohmann_json)
 
 add_executable(bench_split apps/bench_split.cpp)
 target_link_libraries(bench_split PRIVATE router_core)
@@ -126,6 +131,11 @@ if(BUILD_TESTING)
             "${PROJECT_SOURCE_DIR}/tests/fixtures/zone_search_instance.json"
             "${PROJECT_SOURCE_DIR}/tests/fixtures/fleet_repair_instance.json"
     )
+
+    add_executable(test_partition_route tests/test_partition_route.cpp)
+    target_include_directories(test_partition_route PRIVATE tests)
+    target_link_libraries(test_partition_route PRIVATE router_core)
+    add_test(NAME partition_route COMMAND test_partition_route)
 
     set(HGS_TEST_MODULES
         problem_data
