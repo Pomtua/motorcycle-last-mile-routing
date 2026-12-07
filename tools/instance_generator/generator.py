@@ -8,6 +8,9 @@ import sys
 import requests
 import numpy as np
 import hashlib
+from dotenv import dotenv_values
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 from tqdm import tqdm
 
 STANDARD_POOL_PATH = 'data/master_pool/refined_coordinates.csv'
@@ -32,10 +35,15 @@ class InstanceGenerator:
         self.pool = []
         self.pool_by_id = {}
         self.http_session = requests.Session()
+        self.http_session.mount('http://', HTTPAdapter(
+            pool_maxsize=16, max_retries=Retry(total=5, backoff_factor=1, allowed_methods={'GET'})
+        ))
         self.osrm_base_url = os.environ.get(
             "OSRM_BASE_URL", "http://localhost:5000"
         ).rstrip("/")
-        self.osrm_dataset_id = os.environ.get("OSRM_DATASET_ID", "").strip()
+        self.osrm_dataset_id = (
+            os.environ.get("OSRM_DATASET_ID") or dotenv_values().get("OSRM_DATASET_ID") or ""
+        ).strip()
         self.pop_eps = 1.0
         self.service_times = {
             "house": 120,
