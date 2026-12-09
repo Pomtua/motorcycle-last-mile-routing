@@ -270,6 +270,9 @@ def main() -> int:
             print(f"{instance.stem} :: {case}", file=sys.stderr, flush=True)
 
         records = run_instance(instance, executables, args, log)
+        killed = [record["case"] for record in records if record.get("return_code", 0) < 0]
+        if killed:
+            return f"killed by a signal during {', '.join(killed)}; not saved, will rerun"
         partial = runs_dir / f"{instance.stem}.partial"
         with partial.open("w", encoding="utf-8") as output:
             for record in records:
@@ -278,9 +281,9 @@ def main() -> int:
         partial.rename(runs_dir / f"{instance.stem}.jsonl")
         return None
 
-    run_all(pending, run, args.jobs, args.max_memory_gb)
-    print(f"Finished {len(pending)} instances into {runs_dir}", file=sys.stderr)
-    return 0
+    failures = run_all(pending, run, args.jobs, args.max_memory_gb)
+    print(f"Finished {len(pending) - failures} instances into {runs_dir}, {failures} failed", file=sys.stderr)
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
