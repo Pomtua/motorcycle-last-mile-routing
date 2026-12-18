@@ -1,0 +1,15 @@
+{
+  "benchmark": "full_sweep",
+  "created_at": "2026-12-13T13:28:45.966237+00:00",
+  "git_commit": "7c30a725dfbefb7b213a78bb77b74a1949965d4a",
+  "settings": {
+    "penalty_alpha": 0.25,
+    "hgs_seconds_per_customer": 0.1,
+    "hgs_seed": 42,
+    "instances_dir": "/home/pomtua/projects/seniorProject/motorcycle-last-mile-routing-start-again/data/instances",
+    "cases": [
+      "ortools_split_hgs_time"
+    ],
+    "jobs": 4
+  }
+}
