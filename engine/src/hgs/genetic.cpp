@@ -130,7 +130,7 @@ namespace router::hgs
                         ++result_.stats.fillsCutByTime;
                         break;
                     }
-                    const std::vector<int> incumbent = tokenSequence(data_, *population_.bestFeasible());
+                    const std::vector<int> incumbent = tokenSequence(data_, population_.incumbent());
                     std::vector<int> tour;
                     if (attempt < perturbedAttempts)
                     {
@@ -230,7 +230,8 @@ namespace router::hgs
             GeneticResult finish()
             {
                 emitTrace();
-                result_.best = *population_.bestFeasible();
+                result_.best = population_.incumbent();
+                result_.bestIsFeasible = population_.bestFeasible().has_value();
                 result_.finalPenalties = controller_.penalties();
                 result_.localSearch = search_.stats();
                 for (const auto &move : search_.moves())
@@ -334,17 +335,17 @@ namespace router::hgs
 
     GeneticResult runGenetic(
         const ProblemData &data,
-        const Individual &feasibleSeed,
+        const Individual &seed,
         const GeneticConfig &config,
         Deadline deadline,
         const TraceSink &trace)
     {
         validateGeneticConfig(config);
-        if (!isFeasible(feasibleSeed.cost) || !isCompleteDeliverySet(data, feasibleSeed.giantTour))
+        if (!isCompleteDeliverySet(data, seed.giantTour))
         {
-            throw std::invalid_argument("genetic search requires a complete feasible seed");
+            throw std::invalid_argument("genetic search requires a seed that delivers every parcel");
         }
         Genetic genetic(data, config, std::move(deadline), trace);
-        return genetic.run(feasibleSeed);
+        return genetic.run(seed);
     }
 }

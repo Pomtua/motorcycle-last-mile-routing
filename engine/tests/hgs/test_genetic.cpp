@@ -238,10 +238,41 @@ namespace
         rejects([](auto &c) { c.moves = {"or-opt"}; }, "unknown moves must be rejected");
         rejects([](auto &c) { c.population.mu = 0; }, "invalid population options must be rejected");
 
-        Individual infeasible = seed;
-        infeasible.cost.timeWarp = 10.0;
-        hgs_test::expectInvalidArgument([&]() { router::hgs::runGenetic(data, infeasible, smallConfig(), Deadline{}); },
-                                        "an infeasible seed must be rejected");
+        Individual incomplete = seed;
+        incomplete.giantTour.pop_back();
+        hgs_test::expectInvalidArgument([&]() { router::hgs::runGenetic(data, incomplete, smallConfig(), Deadline{}); },
+                                        "a seed that misses a parcel must be rejected");
+    }
+
+    void testInfeasibleSeed()
+    {
+        const Scenario scenario = makeScenario(860, 30);
+        const ProblemData data(scenario.inst, scenario.catalog);
+        std::vector<std::vector<int>> pieceRoutes;
+        for (int customer = 1; customer <= static_cast<int>(data.customerCount()); ++customer)
+        {
+            const std::vector<int> &tokens = data.tokensOf(customer);
+            for (std::size_t piece = 0; piece < tokens.size(); ++piece)
+            {
+                if (pieceRoutes.size() <= piece)
+                {
+                    pieceRoutes.emplace_back();
+                }
+                pieceRoutes[piece].push_back(tokens[piece]);
+            }
+        }
+        const Individual seed = hgs_test::individualFromTokens(data, pieceRoutes);
+        expect(!router::hgs::isFeasible(seed.cost),
+               "one route per piece index, holding a piece of every customer, must break capacity or time windows");
+
+        const GeneticResult result = router::hgs::runGenetic(data, seed, smallConfig(), Deadline{});
+        expect(result.bestIsFeasible, "the search must reach a feasible solution from an infeasible seed");
+        expect(validFor(scenario, data, result.best), "the reported best must pass validation");
+
+        const Deadline expired(router::hgs::SteadyClock::now() - std::chrono::seconds(1));
+        const GeneticResult unsearched = router::hgs::runGenetic(data, seed, smallConfig(), expired);
+        expect(!unsearched.bestIsFeasible && unsearched.best.routes == seed.routes,
+               "without search the infeasible seed must come back as the best and be reported as infeasible");
     }
 }
 
@@ -253,5 +284,6 @@ int main()
     testZonesAndTrace();
     testSplitModes();
     testValidation();
+    testInfeasibleSeed();
     return hgs_test::finish("hgs genetic");
 }

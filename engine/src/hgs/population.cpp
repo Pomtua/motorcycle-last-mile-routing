@@ -260,6 +260,28 @@ namespace router::hgs
         return {first, second};
     }
 
+    const Individual &Population::incumbent() const
+    {
+        if (bestFeasible_)
+        {
+            return *bestFeasible_;
+        }
+        if (infeasible_.size() == 0)
+        {
+            throw std::logic_error("the incumbent needs a non-empty population");
+        }
+        std::size_t best = 0;
+        for (std::size_t index = 1; index < infeasible_.size(); ++index)
+        {
+            if (penalizedCost(data_, infeasible_.member(index).cost, penalties_) <
+                penalizedCost(data_, infeasible_.member(best).cost, penalties_))
+            {
+                best = index;
+            }
+        }
+        return infeasible_.member(best);
+    }
+
     void Population::retainBest(std::size_t count)
     {
         if (count == 0)

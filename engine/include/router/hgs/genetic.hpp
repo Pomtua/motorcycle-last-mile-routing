@@ -97,6 +97,7 @@ namespace router::hgs
     struct GeneticResult
     {
         Individual best;
+        bool bestIsFeasible = true;
         Penalties initialPenalties;
         Penalties finalPenalties;
         StopReason stopReason = StopReason::IterationLimit;
@@ -111,7 +112,7 @@ namespace router::hgs
 
     GeneticResult runGenetic(
         const ProblemData &data,
-        const Individual &feasibleSeed,
+        const Individual &seed,
         const GeneticConfig &config,
         Deadline deadline,
         const TraceSink &trace = {});

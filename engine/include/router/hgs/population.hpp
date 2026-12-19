@@ -72,6 +72,7 @@ namespace router::hgs
         const Subpopulation &feasible() const { return feasible_; }
         const Subpopulation &infeasible() const { return infeasible_; }
         const std::optional<Individual> &bestFeasible() const { return bestFeasible_; }
+        const Individual &incumbent() const;
         const Penalties &penalties() const { return penalties_; }
         const PopulationStats &stats() const { return stats_; }
 

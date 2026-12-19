@@ -50,7 +50,7 @@ namespace
         bool ownSequenceReproduced = true;
         bool parcelsStay = true;
         bool searchNeverWorse = true;
-        bool searchFeasible = true;
+        std::size_t onTimeComparisons = 0;
         for (std::uint32_t seed = 900; seed < 905; ++seed)
         {
             const router::Instance inst =
@@ -66,22 +66,25 @@ namespace
                 for (const RoutingMethod method :
                      {RoutingMethod::NearestNeighbour, RoutingMethod::SolomonI1, RoutingMethod::Hgs})
                 {
-                    const router::Solution sequenced = router::sequenceVehicles(inst, *partition, method, kQuick);
-                    parcelsStay = parcelsStay && sameParcelsPerVehicle(*partition, sequenced);
-                    if (method == RoutingMethod::Hgs)
-                    {
-                        searchNeverWorse = searchNeverWorse &&
-                                           router::summarizeService(inst, sequenced).distance <=
-                                               router::summarizeService(inst, *partition).distance + 1e-6;
-                        searchFeasible = searchFeasible && router::validate(inst, sequenced).feasible;
-                    }
+                    parcelsStay = parcelsStay &&
+                                  sameParcelsPerVehicle(*partition, router::sequenceVehicles(inst, *partition, method, kQuick));
+                }
+                const router::ServiceSummary rebuilt =
+                    router::summarizeService(inst, router::sequenceVehicles(inst, *partition, RoutingMethod::SolomonI1, kQuick));
+                if (rebuilt.lateStops == 0 && rebuilt.lateReturns == 0)
+                {
+                    ++onTimeComparisons;
+                    const router::Solution searched = router::sequenceVehicles(inst, *partition, RoutingMethod::Hgs, kQuick);
+                    searchNeverWorse = searchNeverWorse &&
+                                       router::summarizeService(inst, searched).distance <= rebuilt.distance + 1e-6 &&
+                                       router::validate(inst, searched).feasible;
                 }
             }
         }
         expect(ownSequenceReproduced, "NN and I1 must reproduce their own order on their own partition");
         expect(parcelsStay, "sequencing must keep every parcel on its vehicle");
-        expect(searchNeverWorse, "HGS sequencing must never be longer than the partition's own order");
-        expect(searchFeasible, "HGS sequencing must keep every stop on time");
+        expect(onTimeComparisons > 0, "some I1 sequences must be on time so HGS can be compared with them");
+        expect(searchNeverWorse, "HGS starts from the I1 order, so it must stay on time and never be longer than an on-time I1 order");
     }
 
     void testLateStopsAreCounted()
@@ -111,7 +114,7 @@ namespace
         expect(router::summarizeService(inst, partition).lateStops == 0, "the hand-made partition must be on time");
         expect(lateStops(RoutingMethod::NearestNeighbour) == 1, "NN must visit the near stop first and miss the tight window");
         expect(lateStops(RoutingMethod::SolomonI1) == 0, "I1 must start from the far stop and stay on time");
-        expect(lateStops(RoutingMethod::Hgs) == 0, "HGS must keep the on-time order");
+        expect(lateStops(RoutingMethod::Hgs) == 0, "HGS must keep the on-time I1 order on time");
     }
 }
 

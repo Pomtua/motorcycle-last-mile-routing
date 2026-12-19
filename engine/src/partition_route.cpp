@@ -4,6 +4,7 @@
 #include <chrono>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -61,19 +62,23 @@ namespace router
 
         Solution searchSequence(const Instance &vehicle, const SequencingOptions &options)
         {
+            const auto budget = std::chrono::duration_cast<hgs::SteadyClock::duration>(
+                std::chrono::duration<double>(options.secondsPerStop * static_cast<double>(vehicle.n)));
+            const hgs::Deadline deadline(hgs::SteadyClock::now() + budget);
+
             const std::vector<Visit> visits = splitCustomers(vehicle);
             const hgs::ProblemData data(vehicle, visits);
             Solution seed;
-            seed.routes.push_back(Route{visits});
+            seed.routes.emplace_back();
+            for (const Route &part : solomonI1(vehicle, false).routes)
+            {
+                seed.routes.front().stops.insert(seed.routes.front().stops.end(), part.stops.begin(), part.stops.end());
+            }
 
             hgs::GeneticConfig config;
             config.seed = options.seed;
             config.splitMode = hgs::SplitMode::Fixed;
             config.maxIterations = std::numeric_limits<std::size_t>::max();
-
-            const auto budget = std::chrono::duration_cast<hgs::SteadyClock::duration>(
-                std::chrono::duration<double>(options.secondsPerStop * static_cast<double>(visits.size())));
-            const hgs::Deadline deadline(hgs::SteadyClock::now() + budget);
             const hgs::GeneticResult result =
                 hgs::runGenetic(data, hgs::individualFromSolution(data, seed), config, deadline);
             return hgs::toSolution(data, result.best);
@@ -91,27 +96,37 @@ namespace router
             }
 
             std::vector<Visit> visits = route.stops;
+            std::sort(visits.begin(), visits.end(), [](const Visit &a, const Visit &b)
+                      { return std::tie(a.nodeIndex, a.chunkIdx) < std::tie(b.nodeIndex, b.chunkIdx); });
+            const int fleetSize = method == RoutingMethod::Hgs ? 1 : static_cast<int>(visits.size());
+            const Instance vehicle = vehicleInstance(inst, visits, fleetSize);
             Solution sequence;
-            if (method == RoutingMethod::Hgs)
+            switch (method)
             {
-                sequence = searchSequence(vehicleInstance(inst, visits, 1), options);
-            }
-            else
-            {
-                std::sort(visits.begin(), visits.end(),
-                          [](const Visit &a, const Visit &b) { return a.nodeIndex < b.nodeIndex; });
-                const Instance vehicle = vehicleInstance(inst, visits, static_cast<int>(visits.size()));
-                sequence = method == RoutingMethod::NearestNeighbour ? nearestNeighbour(vehicle) : solomonI1(vehicle);
+            case RoutingMethod::NearestNeighbour: sequence = nearestNeighbour(vehicle); break;
+            case RoutingMethod::SolomonI1: sequence = solomonI1(vehicle); break;
+            case RoutingMethod::Hgs: sequence = searchSequence(vehicle, options); break;
             }
 
             Route ordered;
             ordered.stops.reserve(visits.size());
+            std::vector<bool> placed(visits.size(), false);
             for (const Route &part : sequence.routes)
             {
                 for (const Visit &stop : part.stops)
                 {
-                    ordered.stops.push_back(visits[static_cast<std::size_t>(stop.nodeIndex) - 1]);
+                    const auto index = static_cast<std::size_t>(stop.nodeIndex) - 1;
+                    if (index >= visits.size() || placed[index])
+                    {
+                        throw std::logic_error("sequencing must visit every parcel of the vehicle exactly once");
+                    }
+                    placed[index] = true;
+                    ordered.stops.push_back(visits[index]);
                 }
+            }
+            if (ordered.stops.size() != visits.size())
+            {
+                throw std::logic_error("sequencing must visit every parcel of the vehicle exactly once");
             }
             return ordered;
         }
