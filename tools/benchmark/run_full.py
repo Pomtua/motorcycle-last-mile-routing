@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from compare_one import positive_int, result_distance_scale, result_runtime_ms, run_case
-from sweep import config_name, instance_key, run_all
+from sweep import config_name, instance_key, run_all, save_text
 
 
 CASES = (
@@ -273,12 +273,11 @@ def main() -> int:
         killed = [record["case"] for record in records if record.get("return_code", 0) < 0]
         if killed:
             return f"killed by a signal during {', '.join(killed)}; not saved, will rerun"
-        partial = runs_dir / f"{instance.stem}.partial"
-        with partial.open("w", encoding="utf-8") as output:
-            for record in records:
-                record["instance"] = str(instance)
-                output.write(json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n")
-        partial.rename(runs_dir / f"{instance.stem}.jsonl")
+        for record in records:
+            record["instance"] = str(instance)
+        save_text(runs_dir / f"{instance.stem}.jsonl", "".join(
+            json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n" for record in records
+        ))
         return None
 
     failures = run_all(pending, run, args.jobs, args.max_memory_gb)

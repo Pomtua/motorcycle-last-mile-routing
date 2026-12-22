@@ -1,3 +1,4 @@
+import os
 import re
 import sys
 import time
@@ -28,6 +29,15 @@ def config_name(path: Path) -> str:
 
 def memory_gb(path: Path) -> float:
     return PEAK_BYTES_PER_MATRIX_CELL * instance_key(path)[0] ** 2 / 1e9
+
+
+def save_text(path: Path, text: str) -> None:
+    partial = path.with_suffix(".partial")
+    with partial.open("w", encoding="utf-8") as output:
+        output.write(text)
+        output.flush()
+        os.fsync(output.fileno())
+    partial.replace(path)
 
 
 def run_all(pending: list[Path], run, jobs: int, max_memory_gb: float) -> int:

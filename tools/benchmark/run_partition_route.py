@@ -9,7 +9,7 @@ from pathlib import Path
 
 from compare_one import parse_result, positive_int
 from run_full import git_commit, positive_float
-from sweep import config_name, instance_key, run_all
+from sweep import config_name, instance_key, run_all, save_text
 
 
 def parse_arguments() -> argparse.Namespace:
@@ -71,9 +71,7 @@ def run_instance(executable: Path, instance: Path, output: Path, args: argparse.
     result, parse_error = parse_result(completed.stdout)
     if completed.returncode != 0 or result is None:
         return completed.stderr.strip() or parse_error or f"exit code {completed.returncode}"
-    partial = output.with_suffix(".partial")
-    partial.write_text(json.dumps(result, ensure_ascii=False) + "\n", encoding="utf-8")
-    partial.rename(output)
+    save_text(output, json.dumps(result, ensure_ascii=False) + "\n")
     return None
 
 
