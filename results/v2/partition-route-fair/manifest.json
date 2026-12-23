@@ -1,0 +1,12 @@
+{
+  "benchmark": "partition_route",
+  "created_at": "2026-12-19T07:50:32.696603+00:00",
+  "git_commit": "4aaca9b382f5f3946b4b391ef2378a0bb7dadc36",
+  "settings": {
+    "partition_seconds_per_customer": 0.1,
+    "route_seconds_per_stop": 0.03,
+    "hgs_seed": 42,
+    "instances_dir": "/home/pomtua/projects/seniorProject/motorcycle-last-mile-routing-start-again/data/instances",
+    "jobs": 4
+  }
+}
